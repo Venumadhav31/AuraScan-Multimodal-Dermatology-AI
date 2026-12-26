@@ -147,7 +147,7 @@ class AuraScanGradCAM:
         mean = self._mean.to(image.device)
         std = self._std.to(image.device)
         display_image = (image * std + mean).clamp(0, 1)[0]
-        display_image = display_image.permute(1, 2, 0).cpu().numpy()
+        display_image = display_image.detach().permute(1, 2, 0).cpu().numpy()
         heatmap_rgb = matplotlib.colormaps["jet"](cam)[..., :3].astype(np.float32)
         overlay = np.clip(
             (1.0 - alpha) * display_image + alpha * heatmap_rgb, 0.0, 1.0
