@@ -13,7 +13,7 @@ from .config import METADATA_FEATURE_DIM, NUM_CLASSES
 
 
 class MetadataEncoder(nn.Module):
-    """Encode the 19-value age/sex/localization feature vector."""
+    """Encode the age/sex/localization feature vector."""
 
     def __init__(
         self,
@@ -47,23 +47,30 @@ class MetadataEncoder(nn.Module):
 
 
 class AuraScanModel(nn.Module):
-    """Fuse EfficientNet image features with structured metadata features."""
+    """Fuse EfficientNet image features with structured metadata features.
+
+    The constructor retains the parameter names from the user's AuraScanNet
+    implementation and accepts num_metadata_features as a compatibility alias.
+    """
 
     def __init__(
         self,
-        num_metadata_features: int = METADATA_FEATURE_DIM,
-        num_classes: int = NUM_CLASSES,
         backbone: str = "efficientnet_b3",
         pretrained: bool = True,
-        metadata_hidden_dims: tuple[int, ...] = (64, 32),
+        meta_input_dim: int = METADATA_FEATURE_DIM,
+        meta_hidden_dims: tuple[int, ...] = (64, 32),
         fusion_hidden_dims: tuple[int, ...] = (256, 128),
-        dropout: float = 0.4,
+        num_classes: int = NUM_CLASSES,
+        dropout_rate: float = 0.4,
+        *,
+        num_metadata_features: int | None = None,
     ) -> None:
         super().__init__()
-        if num_metadata_features != METADATA_FEATURE_DIM:
+        if num_metadata_features is not None:
+            meta_input_dim = num_metadata_features
+        if meta_input_dim != METADATA_FEATURE_DIM:
             raise ValueError(
-                f"num_metadata_features must be {METADATA_FEATURE_DIM}, "
-                f"got {num_metadata_features}"
+                f"meta_input_dim must be {METADATA_FEATURE_DIM}, got {meta_input_dim}"
             )
         if num_classes != NUM_CLASSES:
             raise ValueError(f"num_classes must be {NUM_CLASSES}, got {num_classes}")
@@ -72,18 +79,18 @@ class AuraScanModel(nn.Module):
             backbone, pretrained=pretrained, num_classes=0, global_pool="avg"
         )
         image_dim = self.image_encoder.num_features
-        self.metadata_encoder = MetadataEncoder(
-            input_dim=num_metadata_features,
-            hidden_dims=metadata_hidden_dims,
-            dropout=dropout * 0.75,
+        self.meta_mlp = MetadataEncoder(
+            input_dim=meta_input_dim,
+            hidden_dims=meta_hidden_dims,
+            dropout=dropout_rate * 0.75,
         )
 
         layers: list[nn.Module] = []
-        previous = image_dim + self.metadata_encoder.output_dim
+        previous = image_dim + self.meta_mlp.output_dim
         for width in fusion_hidden_dims:
             layers.extend(
                 [nn.Linear(previous, width), nn.LayerNorm(width), nn.ReLU(inplace=True),
-                 nn.Dropout(dropout)]
+                 nn.Dropout(dropout_rate)]
             )
             previous = width
         layers.append(nn.Linear(previous, num_classes))
@@ -95,7 +102,7 @@ class AuraScanModel(nn.Module):
         if image.shape[0] != metadata.shape[0]:
             raise ValueError("image and metadata batch sizes must match")
         image_features = self.image_encoder(image)
-        metadata_features = self.metadata_encoder(metadata)
+        metadata_features = self.meta_mlp(metadata)
         fused = torch.cat((image_features, metadata_features), dim=1)
         return self.classifier(fused)
 
@@ -120,5 +127,4 @@ class AuraScanModel(nn.Module):
         return {"total": total, "trainable": trainable, "frozen": total - trainable}
 
 
-# Backwards-compatible name for the original scaffold.
 AuraScanNet = AuraScanModel
