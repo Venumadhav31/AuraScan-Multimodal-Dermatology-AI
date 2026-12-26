@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 import torch
+from torch import nn
+import timm
 
 from .config import (
     CLASS_NAMES,
@@ -28,7 +30,48 @@ from .config import (
 from .model import AuraScanModel
 
 
-def _load_checkpoint(checkpoint_path: str | Path, device: torch.device) -> tuple[dict[str, Any], AuraScanModel]:
+class _LegacyMLP(nn.Module):
+    """Original metadata MLP: Linear, BatchNorm, ReLU, Dropout blocks."""
+    def __init__(self, input_dim: int, hidden_dims: tuple[int, ...], dropout: float) -> None:
+        super().__init__()
+        layers: list[nn.Module] = []
+        previous = input_dim
+        for width in hidden_dims:
+            layers.extend([nn.Linear(previous, width), nn.BatchNorm1d(width), nn.ReLU(inplace=True), nn.Dropout(dropout)])
+            previous = width
+        self.net = nn.Sequential(*layers)
+        self.output_dim = previous
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        return self.net(values)
+
+class _LegacyFusionClassifier(nn.Module):
+    """Original nested classifier with BatchNorm1d heads."""
+    def __init__(self, input_dim: int, hidden_dims: tuple[int, ...], num_classes: int, dropout: float) -> None:
+        super().__init__()
+        layers: list[nn.Module] = []
+        previous = input_dim
+        for width in hidden_dims:
+            layers.extend([nn.Linear(previous, width), nn.BatchNorm1d(width), nn.ReLU(inplace=True), nn.Dropout(dropout)])
+            previous = width
+        layers.append(nn.Linear(previous, num_classes))
+        self.net = nn.Sequential(*layers)
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        return self.net(values)
+
+class _LegacyAuraScanNet(nn.Module):
+    """Exact head layout for checkpoints from the original AuraScanNet."""
+    def __init__(self, backbone: str, metadata_dim: int, num_classes: int) -> None:
+        super().__init__()
+        self.image_encoder = timm.create_model(backbone, pretrained=False, num_classes=0, global_pool="avg")
+        image_dim = self.image_encoder.num_features
+        self.meta_mlp = _LegacyMLP(metadata_dim, (64, 32), dropout=0.3)
+        self.classifier = _LegacyFusionClassifier(image_dim + self.meta_mlp.output_dim, (256, 128), num_classes, dropout=0.4)
+    def forward(self, image: torch.Tensor, metadata: torch.Tensor) -> torch.Tensor:
+        image_features = self.image_encoder(image)
+        metadata_features = self.meta_mlp(metadata)
+        return self.classifier(torch.cat((image_features, metadata_features), dim=1))
+
+def _load_checkpoint(checkpoint_path: str | Path, device: torch.device) -> tuple[dict[str, Any], nn.Module]:
     path = Path(checkpoint_path)
     if not path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {path}")
@@ -48,13 +91,21 @@ def _load_checkpoint(checkpoint_path: str | Path, device: torch.device) -> tuple
     if num_classes != NUM_CLASSES:
         raise ValueError(f"Checkpoint has {num_classes} classes; expected {NUM_CLASSES}")
 
-    model = AuraScanModel(
-        backbone=str(checkpoint.get("backbone", "efficientnet_b3")),
-        pretrained=False,
-        meta_input_dim=metadata_dim,
-        num_classes=num_classes,
+    state_dict = checkpoint["model_state_dict"]
+    if not isinstance(state_dict, dict):
+        raise ValueError("model_state_dict must be a state dictionary")
+    is_legacy = any(
+        key.startswith("meta_mlp.net.") or key.startswith("classifier.net.")
+        for key in state_dict
     )
-    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    backbone = str(checkpoint.get("backbone", "efficientnet_b3"))
+    if is_legacy:
+        model: nn.Module = _LegacyAuraScanNet(backbone, metadata_dim, num_classes)
+    else:
+        model = AuraScanModel(
+            backbone=backbone, pretrained=False, meta_input_dim=metadata_dim, num_classes=num_classes
+        )
+    model.load_state_dict(state_dict, strict=True)
     model.to(device).eval()
     return checkpoint, model
 
