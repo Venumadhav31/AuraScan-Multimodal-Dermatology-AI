@@ -102,7 +102,7 @@ class AuraScanGradCAM:
         if not 0.0 <= alpha <= 1.0:
             raise ValueError("alpha must be between 0 and 1")
 
-        image = image_tensor.detach().to(self.device)
+        image = image_tensor.detach().to(self.device).requires_grad_(True)
         metadata = metadata_tensor.detach().to(self.device)
         self.model.zero_grad(set_to_none=True)
         self._activations = None
