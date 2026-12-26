@@ -11,9 +11,8 @@ def classification_metrics(y_true, y_pred, class_names=None) -> dict:
     """Calculate classification metrics with a stable class order.
 
     When class_names is supplied, labels are assumed to be encoded as
-    0..len(class_names)-1. Passing the same explicit labels to both
-    reporting functions keeps the report valid when a class is absent from
-    an evaluation split or prediction batch.
+    0..len(class_names)-1. Explicit labels keep the confusion matrix and
+    class-wise report stable when a class is absent from an evaluation split.
     """
     labels = list(range(len(class_names))) if class_names is not None else None
 
@@ -30,7 +29,9 @@ def classification_metrics(y_true, y_pred, class_names=None) -> dict:
     )
 
     return {
-        "macro_f1": float(f1_score(y_true, y_pred, average="macro")),
+        "macro_f1": float(
+            f1_score(y_true, y_pred, labels=labels, average="macro", zero_division=0)
+        ),
         "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
         "confusion_matrix": confusion_matrix(y_true, y_pred, labels=labels).tolist(),
         "classification_report": report,
