@@ -4,9 +4,9 @@ project:
   device: auto
 
 data:
-  metadata_csv: data/raw/HAM10000_metadata.csv
+  metadata_csv: data/HAM10000_metadata.csv
   image_dirs:
-    - data/raw/images
+    - data/HAM10000_images
   image_column: image_id
   label_column: dx
   metadata_columns:
